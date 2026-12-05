@@ -7,6 +7,7 @@ import '../widgets/common/app_button.dart';
 import '../widgets/common/app_card.dart';
 import '../widgets/common/app_text_field.dart';
 import 'register_screen.dart';
+import 'reset_password_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -72,39 +73,31 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _forgotPassword() async {
     setState(() => _errorMessage = null);
-    final email = _emailController.text.trim();
-    if (email.isEmpty || !email.contains('@')) {
-      setState(() {
-        _errorMessage = 'Masukkan email Anda terlebih dahulu untuk reset password.';
-      });
-      return;
-    }
-
-    final authProvider = context.read<AuthProvider>();
-    final success = await authProvider.forgotPassword(email);
-
-    if (!mounted) return;
-
-    if (success) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Row(
-            children: [
-              Icon(Icons.check_circle_rounded, color: Colors.white, size: 20),
-              SizedBox(width: 10),
-              Expanded(child: Text('Tautan reset kata sandi telah dikirim ke email Anda.')),
-            ],
-          ),
-          backgroundColor: AppTheme.successColor,
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    final email = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => ResetPasswordScreen(initialEmail: _emailController.text.trim()),
+      ),
+    );
+    // Non-null only when the new password was actually saved.
+    if (email == null || !mounted) return;
+    _emailController.text = email;
+    _passwordController.clear();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const Row(
+          children: [
+            Icon(Icons.check_circle_rounded, color: Colors.white, size: 20),
+            SizedBox(width: 10),
+            Expanded(
+              child: Text('Kata sandi berhasil diubah. Silakan masuk dengan kata sandi baru.'),
+            ),
+          ],
         ),
-      );
-    } else {
-      final msg = authProvider.lastMessage ?? 'Gagal mengirim email reset kata sandi.';
-      setState(() => _errorMessage = msg);
-      if (mounted) _showErrorSnackBar(context, msg);
-    }
+        backgroundColor: AppTheme.successColor,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+    );
   }
 
   Future<void> _resendConfirmation() async {

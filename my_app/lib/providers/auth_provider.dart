@@ -20,6 +20,10 @@ class AuthProvider with ChangeNotifier {
   String? _lastMessage;
   late String _currentDisplayRole = 'jemaat';
   bool _suppressAuthEvents = false;
+  // True from submitting a reset code until the new password is saved or the
+  // reset is cancelled: that session must never open the app as a login.
+  bool _inPasswordRecovery = false;
+  static const _authTimeout = Duration(seconds: 20);
   // Non-null when a session exists but the account is not approved yet
   // ('pending' or 'rejected'). Approval (membership_status) is separate from
   // Supabase email confirmation.
@@ -93,6 +97,23 @@ class AuthProvider with ChangeNotifier {
         msg.contains('user_already_exists') ||
         msg.contains('already registered')) {
       return 'Email ini sudah terdaftar. Silakan login.';
+    }
+    // Password reset: before the generic checks, whose keywords ("password
+    // should be", "429") also match some of these messages.
+    if (msg.contains('different from the old password') || msg.contains('same_password')) {
+      return 'Kata sandi baru harus berbeda dari kata sandi lama.';
+    }
+    if (msg.contains('token has expired or is invalid') || msg.contains('otp_expired')) {
+      return 'Kode salah atau sudah kedaluwarsa. Periksa kembali atau kirim ulang kode.';
+    }
+    if (msg.contains('for security purposes')) {
+      return 'Tunggu sekitar satu menit sebelum meminta email lagi.';
+    }
+    if (msg.contains('not authorized') || msg.contains('error sending recovery email')) {
+      return 'Email tidak dapat dikirim oleh server. Silakan hubungi admin gereja.';
+    }
+    if (e is TimeoutException) {
+      return 'Koneksi lambat. Periksa internet lalu coba lagi.';
     }
     if (msg.contains('password should be') || msg.contains('weak_password')) {
       return 'Password terlalu lemah. Gunakan minimal 6 karakter.';
@@ -227,7 +248,7 @@ class AuthProvider with ChangeNotifier {
 
   void init() {
     _supabaseService.onAuthStateChange().listen((data) {
-      if (_suppressAuthEvents) return;
+      if (_suppressAuthEvents || _inPasswordRecovery) return;
       final event = data.event;
       final session = data.session;
 
@@ -437,17 +458,66 @@ class AuthProvider with ChangeNotifier {
     }
   }
 
+  /// Step 1 of a password reset: emails a code. Supabase also answers OK for
+  /// unknown addresses, so success only means "sent if the account exists".
   Future<bool> forgotPassword(String email) async {
     try {
-      await _supabaseService.resetPassword(email);
-      _lastMessage = 'Link reset password telah dikirim ke email Anda.';
-      notifyListeners();
+      await _supabaseService.resetPassword(email).timeout(_authTimeout);
       return true;
     } catch (e) {
       _lastMessage = _mapError(e);
-      notifyListeners();
       return false;
     }
+  }
+
+  /// Step 2: checks the emailed code. A code works once, so after success
+  /// only [completePasswordReset] may be retried.
+  Future<bool> verifyResetCode({required String email, required String code}) async {
+    _inPasswordRecovery = true;
+    try {
+      await _supabaseService
+          .verifyRecoveryCode(email: email, code: code)
+          .timeout(_authTimeout);
+      return true;
+    } catch (e) {
+      _lastMessage = _mapError(e);
+      // The guard stays up after a timeout: that request may still succeed
+      // late. cancelPasswordReset (screen closed) lifts it.
+      if (e is! TimeoutException) _inPasswordRecovery = false;
+      return false;
+    }
+  }
+
+  /// Step 3: saves the new password, then signs out everywhere, so the user
+  /// logs in normally and the approval gate still applies.
+  Future<bool> completePasswordReset(String newPassword) async {
+    try {
+      await _supabaseService.updatePassword(newPassword).timeout(_authTimeout);
+    } catch (e) {
+      _lastMessage = _mapError(e);
+      return false;
+    }
+    try {
+      await _supabaseService.signOut().timeout(_authTimeout);
+    } catch (e) {
+      // The password is already saved and the local session is gone anyway.
+      debugPrint('Sign out after password reset failed: $e');
+    }
+    _inPasswordRecovery = false;
+    _clearSession();
+    notifyListeners();
+    return true;
+  }
+
+  /// Discards a verified code without changing the password.
+  Future<void> cancelPasswordReset() async {
+    if (!_inPasswordRecovery) return;
+    try {
+      await _supabaseService.signOutThisDevice().timeout(_authTimeout);
+    } catch (e) {
+      debugPrint('Cancel password reset: $e');
+    }
+    _inPasswordRecovery = false;
   }
 
   Future<void> logout() async {

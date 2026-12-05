@@ -782,6 +782,21 @@ class SupabaseService {
     await _client.auth.resetPasswordForEmail(email);
   }
 
+  /// Exchanges the code from the reset email ({{ .Token }} in the Supabase
+  /// "Reset Password" template) for a session used only to set the password.
+  Future<void> verifyRecoveryCode({required String email, required String code}) async {
+    await _client.auth.verifyOTP(email: email, token: code, type: OtpType.recovery);
+  }
+
+  Future<void> updatePassword(String newPassword) async {
+    await _client.auth.updateUser(UserAttributes(password: newPassword));
+  }
+
+  /// Ends only this device's session: a cancelled reset must not log the
+  /// account out of its other devices.
+  Future<void> signOutThisDevice() async =>
+      await _client.auth.signOut(scope: SignOutScope.local);
+
   Future<void> resendConfirmationEmail(String email) async {
     await _client.auth.resend(
       type: OtpType.signup,
